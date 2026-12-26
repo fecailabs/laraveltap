@@ -9,65 +9,28 @@ class Checks
     public static function registry(): array
     {
         return [
-            [
-                "id" => "env-exposure",
-                "title" => ".env file exposure",
-                "severity" => "HIGH",
-                "method" => "GET",
-                "paths" => ["/.env", "/.env.bak", "/.env.old", "/.env.save", "/config/.env", "/core/.env", "/api/.env", "/backend/.env"],
-                "detect" => [self::class, "detectEnvExposure"],
-            ],
-            [
-                "id" => "appkey-leak",
-                "title" => "APP_KEY format validation",
-                "severity" => "INFO",
-                "method" => "GET",
-                "paths" => [],
-                "derived" => true,
-                "detect" => [self::class, "detectAppKeyLeak"],
-            ],
-            [
-                "id" => "debug-mode",
-                "title" => "Debug stack traces on 404",
-                "severity" => "MEDIUM",
-                "method" => "GET",
-                "paths" => [],
-                "notfound" => true,
-                "detect" => [self::class, "detectDebugMode"],
-            ],
-            [
-                "id" => "telescope",
-                "title" => "Laravel Telescope exposed",
-                "severity" => "HIGH",
-                "method" => "GET",
-                "paths" => ["/_telescope", "/telescope"],
-                "detect" => [self::class, "detectTelescope"],
-            ],
-            [
-                "id" => "horizon",
-                "title" => "Laravel Horizon exposed",
-                "severity" => "MEDIUM",
-                "method" => "GET",
-                "paths" => ["/horizon"],
-                "detect" => [self::class, "detectHorizon"],
-            ],
-            [
-                "id" => "storage-open",
-                "title" => "Storage directory listing",
-                "severity" => "MEDIUM",
-                "method" => "GET",
-                "paths" => ["/storage/", "/storage/kits"],
-                "detect" => [self::class, "detectStorageOpen"],
-            ],
-            [
-                "id" => "ignition-health",
-                "title" => "Ignition health-check endpoint",
-                "severity" => "HIGH",
-                "method" => "GET",
-                "paths" => ["/_ignition/health-check"],
-                "detect" => [self::class, "detectIgnitionHealth"],
-            ],
+            self::entry("env-exposure", ".env file exposure", "HIGH", [
+                "/.env", "/.env.bak", "/.env.old", "/.env.save", "/config/.env", "/core/.env", "/api/.env", "/backend/.env",
+            ], "detectEnvExposure"),
+            self::entry("appkey-leak", "APP_KEY format validation", "INFO", [], "detectAppKeyLeak", ["derived" => true]),
+            self::entry("debug-mode", "Debug stack traces on 404", "MEDIUM", [], "detectDebugMode", ["notfound" => true]),
+            self::entry("telescope", "Laravel Telescope exposed", "HIGH", ["/_telescope", "/telescope"], "detectTelescope"),
+            self::entry("horizon", "Laravel Horizon exposed", "MEDIUM", ["/horizon"], "detectHorizon"),
+            self::entry("storage-open", "Storage directory listing", "MEDIUM", ["/storage/", "/storage/kits"], "detectStorageOpen"),
+            self::entry("ignition-health", "Ignition health-check endpoint", "HIGH", ["/_ignition/health-check"], "detectIgnitionHealth"),
         ];
+    }
+
+    private static function entry(string $id, string $title, string $severity, array $paths, string $detector, array $extra = []): array
+    {
+        return array_merge([
+            "id" => $id,
+            "title" => $title,
+            "severity" => $severity,
+            "method" => "GET",
+            "paths" => $paths,
+            "detect" => [self::class, $detector],
+        ], $extra);
     }
 
     public static function knownIds(): array
