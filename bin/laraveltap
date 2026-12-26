@@ -1,0 +1,204 @@
+#!/usr/bin/env php
+<?php
+declare(strict_types=1);
+
+require __DIR__ . "/../lib/EnvFile.php";
+require __DIR__ . "/../lib/Probe.php";
+require __DIR__ . "/../lib/Checks.php";
+require __DIR__ . "/../lib/Report.php";
+
+const LTAP_VERSION = "0.1.0";
+
+function ltapFail(string $message): void
+{
+    fwrite(STDERR, "laraveltap: " . $message . "\n");
+    exit(2);
+}
+
+function ltapUsage(): string
+{
+    $head = "laraveltap " . LTAP_VERSION . " - laravel application misconfiguration prober (authorised testing only)";
+    $body = <<<'TXT'
+
+usage:
+  laraveltap probe URL [flags]
+  laraveltap envparse -f FILE
+  laraveltap list
+
+modes:
+  probe       run all misconfiguration checks against URL
+  envparse    offline .env parsing: key names and format flags, values redacted
+  list        show the checks registry
+
+flags:
+  -c N            concurrent requests (default 6)
+  -t N            per-request timeout in seconds (default 10)
+  --checks CSV    comma separated check ids, see list
+  --user-agent S  override the user agent header
+  --json          machine readable output
+  -o FILE         also write the report to FILE
+  -q              quiet: suppress banner and MISS rows
+  -nc             disable ANSI colors
+  -version        print version
+  -h              show this help
+TXT;
+    return $head . $body;
+}
+
+function ltapParseArgs(array $argv): array
+{
+    $valueFlags = ["-c" => "concurrency", "-t" => "timeout", "-o" => "out", "-f" => "file", "--checks" => "checks", "--user-agent" => "useragent"];
+    $boolFlags = ["--json" => "json", "-q" => "quiet", "-nc" => "nc", "-version" => "version", "--version" => "version", "-h" => "help", "--help" => "help"];
+    $opts = ["concurrency" => 6, "timeout" => 10.0, "out" => null, "file" => null, "checks" => null, "useragent" => null, "json" => false, "quiet" => false, "nc" => false, "version" => false, "help" => false];
+    $positionals = [];
+    $count = count($argv);
+    for ($i = 1; $i < $count; $i++) {
+        $arg = $argv[$i];
+        $name = $arg;
+        $inline = null;
+        $eq = strpos($arg, "=");
+        if ($eq !== false && str_starts_with($arg, "-")) {
+            $name = substr($arg, 0, $eq);
+            $inline = substr($arg, $eq + 1);
+        }
+        if (isset($boolFlags[$name])) {
+            if ($inline !== null) {
+                ltapFail("flag " . $name . " takes no value");
+            }
+            $opts[$boolFlags[$name]] = true;
+            continue;
+        }
+        if (isset($valueFlags[$name])) {
+            $value = $inline;
+            if ($value === null) {
+                $i++;
+                if ($i >= $count) {
+                    ltapFail("flag " . $name . " expects a value");
+                }
+                $value = $argv[$i];
+            }
+            $opts[$valueFlags[$name]] = $value;
+            continue;
+        }
+        if (str_starts_with($arg, "-") && $arg !== "-") {
+            ltapFail("unknown flag: " . $name);
+        }
+        $positionals[] = $arg;
+    }
+    $opts["positionals"] = $positionals;
+    return $opts;
+}
+
+function ltapValidateOpts(array &$opts): void
+{
+    $c = filter_var($opts["concurrency"], FILTER_VALIDATE_INT);
+    if ($c === false || $c < 1 || $c > 32) {
+        ltapFail("-c must be an integer between 1 and 32");
+    }
+    $opts["concurrency"] = $c;
+    $t = filter_var($opts["timeout"], FILTER_VALIDATE_FLOAT);
+    if ($t === false || $t <= 0.0 || $t > 600.0) {
+        ltapFail("-t must be a number of seconds between 0 and 600");
+    }
+    $opts["timeout"] = $t;
+    if ($opts["useragent"] !== null && trim($opts["useragent"]) === "") {
+        ltapFail("--user-agent must not be empty");
+    }
+}
+
+function ltapWriteOut(?string $out, string $content): void
+{
+    if ($out === null) {
+        return;
+    }
+    if (@file_put_contents($out, $content) === false) {
+        ltapFail("cannot write output file: " . $out);
+    }
+}
+
+$opts = ltapParseArgs($argv);
+ltapValidateOpts($opts);
+if ($opts["version"]) {
+    echo "laraveltap " . LTAP_VERSION . "\n";
+    exit(0);
+}
+if ($opts["help"]) {
+    echo ltapUsage() . "\n";
+    exit(0);
+}
+$positionals = $opts["positionals"];
+$mode = $positionals[0] ?? null;
+
+if ($mode === "list") {
+    $registry = Checks::registry();
+    if ($opts["json"]) {
+        $content = json_encode(["tool" => "laraveltap", "mode" => "list", "version" => LTAP_VERSION, "checks" => $registry], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n";
+    } else {
+        $content = Report::renderRegistry($registry);
+    }
+    ltapWriteOut($opts["out"], $content);
+    if (!($opts["quiet"] && $opts["out"] !== null)) {
+        fwrite(STDOUT, $content);
+    }
+    exit(0);
+}
+
+if ($mode === "envparse") {
+    if ($opts["file"] === null) {
+        ltapFail("envparse requires -f FILE");
+    }
+    $env = EnvFile::parseFile($opts["file"]);
+    if ($env === null) {
+        ltapFail("cannot read env file: " . $opts["file"]);
+    }
+    $profiles = EnvFile::profiles($env);
+    if ($opts["json"]) {
+        $content = json_encode(Report::envParseJson($opts["file"], $profiles), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n";
+    } else {
+        $content = Report::renderEnvParse($profiles, $opts["file"]);
+    }
+    ltapWriteOut($opts["out"], $content);
+    if (!($opts["quiet"] && $opts["out"] !== null)) {
+        fwrite(STDOUT, $content);
+    }
+    exit(0);
+}
+
+if ($mode === "probe") {
+    $url = $positionals[1] ?? null;
+    if ($url === null) {
+        ltapFail("probe requires a target URL");
+    }
+} elseif ($mode !== null && preg_match('#^https?://#i', $mode) === 1) {
+    $url = $mode;
+} else {
+    ltapFail("unknown command: " . ($mode ?? "(none)") . " - run with -h for usage");
+}
+
+try {
+    $target = Checks::normalizeBase($url);
+} catch (InvalidArgumentException $e) {
+    ltapFail($e->getMessage());
+}
+try {
+    $only = Checks::resolveOnly($opts["checks"]);
+} catch (DomainException $e) {
+    ltapFail($e->getMessage());
+}
+
+$probe = new Probe($opts["timeout"], $opts["useragent"] ?? ("laraveltap/" . LTAP_VERSION), 3);
+$startedAt = microtime(true);
+$results = Checks::run($target, $probe, $only, $opts["concurrency"]);
+$report = Report::build($target, $results, LTAP_VERSION, $startedAt);
+
+if ($opts["json"]) {
+    $content = Report::renderJson($report);
+} else {
+    $color = !$opts["nc"] && function_exists("stream_isatty") && stream_isatty(STDOUT);
+    $content = Report::renderText($report, $color, $opts["quiet"]);
+}
+ltapWriteOut($opts["out"], $opts["json"] ? $content : Report::renderText($report, false, false));
+if (!($opts["quiet"] && $opts["out"] !== null)) {
+    fwrite(STDOUT, $content);
+}
+exit($report["exit"]);
